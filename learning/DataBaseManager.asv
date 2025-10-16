@@ -1,0 +1,297 @@
+classdef DataBaseManager < handle
+% This class takes care of the SQLite communication from python HTTP server
+% and SQLite table
+
+%%%%%%%%%%%%%%%
+% This class still needs to be updated to a better table for more efficient
+% transmission of data (this requires updating the python script as well)
+%%%%%%%%%%%%%%%
+
+    properties(SetAccess=immutable)
+        dbfile % path to SQLite database 
+        conn % connection to SQLite table
+    end
+
+    properties
+
+    end
+
+    methods
+
+        % Constructor
+        function obj = DataBaseManager(databaseFileName)
+            
+        % Setting up the connection to the database
+        obj.dbfile = fullfile(pwd, databaseFileName);
+        obj.conn = sqlite(dbfile, 'connect');
+            
+
+        end
+
+        function [record, obj] = GetLatestTransform(obj)
+    
+            % Query to see if the table is not null 
+            query = [
+            'SELECT ' ...
+            'name, ' ...
+            'IFNULL(posx, 0) AS posx, IFNULL(posy, 0) AS posy, IFNULL(posz, 0) AS posz, ' ...
+            'IFNULL(rotx, 0) AS rotx, IFNULL(roty, 0) AS roty, IFNULL(rotz, 0) AS rotz, ' ...
+            'IFNULL(posx1, 0) AS posx1, IFNULL(posy1, 0) AS posy1, IFNULL(posz1, 0) AS posz1, ' ...
+            'IFNULL(rotx1, 0) AS rotx1, IFNULL(roty1, 0) AS roty1, IFNULL(rotz1, 0) AS rotz1, ' ...
+            'IFNULL(gripper, 0) AS gripper, ' ...
+            'IFNULL(go_rot11, 0) AS go_rot11, IFNULL(go_rot12, 0) AS go_rot12, IFNULL(go_rot13, 0) AS go_rot13, IFNULL(go_rot14, 0) AS go_rot14, ' ...
+            'IFNULL(go_rot21, 0) AS go_rot21, IFNULL(go_rot22, 0) AS go_rot22, IFNULL(go_rot23, 0) AS go_rot23, IFNULL(go_rot24, 0) AS go_rot24, ' ...
+            'IFNULL(go_rot31, 0) AS go_rot31, IFNULL(go_rot32, 0) AS go_rot32, IFNULL(go_rot33, 0) AS go_rot33, IFNULL(go_rot34, 0) AS go_rot34, ' ...
+            'IFNULL(go_rot41, 0) AS go_rot41, IFNULL(go_rot42, 0) AS go_rot42, IFNULL(go_rot43, 0) AS go_rot43, IFNULL(go_rot44, 0) AS go_rot44, ' ...
+            'IFNULL(origin_rot11, 0) AS origin_rot11, IFNULL(origin_rot12, 0) AS origin_rot12, IFNULL(origin_rot13, 0) AS origin_rot13, IFNULL(origin_rot14, 0) AS origin_rot14, ' ...
+            'IFNULL(origin_rot21, 0) AS origin_rot21, IFNULL(origin_rot22, 0) AS origin_rot22, IFNULL(origin_rot23, 0) AS origin_rot23, IFNULL(origin_rot24, 0) AS origin_rot24, ' ...
+            'IFNULL(origin_rot31, 0) AS origin_rot31, IFNULL(origin_rot32, 0) AS origin_rot32, IFNULL(origin_rot33, 0) AS origin_rot33, IFNULL(origin_rot34, 0) AS origin_rot34, ' ...
+            'IFNULL(origin_rot41, 0) AS origin_rot41, IFNULL(origin_rot42, 0) AS origin_rot42, IFNULL(origin_rot43, 0) AS origin_rot43, IFNULL(origin_rot44, 0) AS origin_rot44, ' ...
+            'IFNULL(l_rx, 0) AS l_rx, IFNULL(l_ry, 0) AS l_ry, IFNULL(l_rz, 0) AS l_rz, ' ...
+            'IFNULL(l_lx, 0) AS l_lx, IFNULL(l_ly, 0) AS l_ly, IFNULL(l_lz, 0) AS l_lz, ' ...
+            'IFNULL(u_rx, 0) AS u_rx, IFNULL(u_ry, 0) AS u_ry, IFNULL(u_rz, 0) AS u_rz, ' ...
+            'IFNULL(u_lx, 0) AS u_lx, IFNULL(u_ly, 0) AS u_ly, IFNULL(u_lz, 0) AS u_lz, ' ...
+            'status, ' ...
+            'id ' ...
+            'FROM lastframe_transform ' ...
+            'WHERE status = ''true'' ' ...
+            'ORDER BY id DESC ' ...
+            'LIMIT 1'
+            ];
+
+            % Check to see if the connection is still secure
+            if isempty(obj.conn) || ~isopen(obj.conn)
+                error('DatabaseError:ConnectionClosed', ...
+                      'The SQLite connection (obj.conn) is not open. Please connect before querying.');
+            end
+
+            T = fetch(obj.conn, query);
+            
+            % Check to see if anything returned from the fetch
+            % If so return the table obtained from the database as a struct
+            if isempty(T)
+                record = struct('status', 'false');
+            else
+                record = table2struct(T(1,:), 'ToScalar', true); 
+                record.status = 'true';
+            end
+        end
+
+        % Should return the max id of the specified table
+        function [id, obj] = GetMaxID(table, obj)
+            sql = sprintf('SELECT COALESCE(MAX(id), 0) AS maxID FROM %s', table);
+            result = fetch(obj.conn,sql);
+            id = double(result.maxID);
+        end
+
+        % Method to handle gripper commands
+        % Returns processed (boolean) that is true if command went through
+        % False if not
+        function [processed, obj] = HandleGripperCommands(robot, record)
+        
+            processed = false;
+
+            % First check to see if record is valid
+            if isempty(record) || ~isstruct(record)
+                return;
+            end
+
+            % Candidate field names to check (order matters: prefer
+            % EE_state if present
+            candidates = {'EE_state', 'EE', 'gripper', 'ee', 'ee_state', 'EEstate'};
+
+            % value holds the command if found
+            value = [];
+            for k = 1:numel(candidates)
+                fname = candidates{k};
+                if isfield(record, fname)
+                    % use getfield to avoid dot-name error
+                    try 
+                        value = getfield(record, fname);
+                        break;
+                    catch
+                        warning('Gripper command not found or none specified.');
+                        value = [];
+                        return
+                    end
+                end
+            end
+
+            % Check to see if the value is a table cell (possible from
+            % table2struct), unwrap if so
+            if iscell(val) && numel(value) == 1
+                value = value{1};
+            end
+
+            % convert numeric-like strings to number
+            s = NaN;
+            if isnumeric(value)
+                s = double(value);
+            elseif ischar(value) || isstring(value)
+                s = str2double(string(value));
+            else
+                % try to coerce other types
+                try
+                    s = double(value);
+                catch 
+                    s = NaN;
+                end
+            end
+
+            if isnan(s)
+                warning(['HandleGripperCommands: found gripper filed but could' ...
+                    ' not parse numeric value. value class = %s\n'], class(value));
+                return 
+            end
+
+            % Attempt to write gripper state to DB (best effort) 
+            try 
+                InsertRecord('gripper_state', {'EE'}, {s});
+            catch dbErr
+                fprintf('Warning: InsertRecord(gripper_state) failed: %s\n', dbErr.message);
+            end
+
+            % Map to tool value ( keep your original mapping)
+            if s == 1
+                toolValue = 1.0; % open
+                actionString = 'open';
+            else
+                toolValue = -0.4; % close
+                acionString = 'close';
+            end
+
+            % send tool command to robot (safe call)
+            try 
+                ok = robot.SendToolCommand(int32(2), 0, toolValue);
+                if ok
+                    fprintf(['HandleGripperCommands: sent gripper %s command ' ...
+                        'to robot.\n'], actionString);
+                else
+                    fprintf(['HandleGripperCommands: robot API reported failure sending' ...
+                        '%s.\n'], actionString);
+                end
+            catch robotErr
+                fprintf('HandleGripperCommands: exception sending robot: %s\n', robotErr.message);
+            end
+
+            processed = true;
+            
+        end
+
+
+        % Method to insert a row into SQLite table
+        %   - columns: cell array of column names, e.g. {'json_points'}
+        %   - values: cell array of values (numbers, strings, logicals). Use {} to represent NULL.
+        %
+        % NOTE: This builds a literal SQL string. It escapes single quotes in strings by doubling them.
+        %       For fully hardened code, use a DB API that supports parameter binding.
+        function [ok, obj] = InsertRecord(table, columns, values, obj)
+
+            ok = false;
+
+            try 
+                if ~iscell(columns)
+                    error('columns must be a cell array of column names');
+                end
+                if ~iscell(values)
+                    error('values must be a cell array of values');
+                end
+                if numel(columns) ~= numel(values)
+                    error('Number of columns and values must match');
+                end
+
+                valueLiterals = cell(1, numel(values));
+                for i = 1:numel(values)
+                    v = values{i};
+                    % treat empty arrasy or empty string as NULL
+                    if isempty(v)
+                        valueLiterals{i} = 'NULL';
+                    elseif isnumeric(v) && isscalar(v)
+                        % numeric scalar (including doubles/ints)
+                        % use full precision to avoid rounding suprises
+                        valueLiterals{i} = num2str(v, '%.15g');
+                    elseif islogical(v) && isscalar(v)
+                        % logical -> 0 or 1
+                        valueLiterals{i} = num2str(double(v));
+                    else
+                        % anything else -> convert to string and escape
+                        % single quotes
+                        s = char(string(v));
+                        s = strrep(s, '''', '''''');   % escape single quote by doubling
+                        valueLiterals{i} = ['''' s '''']; % wrap in single quotes
+                    end
+                end
+
+                columnList = strjoin(columns, ',');
+                valuesList = strjoin(valueLiterals, ',');
+                sql = sprintf('INSERT INTO %s (%s) VALUES (%s);', table, ...
+                    columnList, valuesList);
+
+                exec(obj.conn, sql);
+                ok = true;
+            catch ME 
+                warning('InsertRecord failed: %s\nSQL: %s', ME, mat2str(sql));
+                ok = false;
+            end
+            
+        end
+
+        function [startPoint, endPoint, constrFromAr, obj] = ExtractWaypointsFromJson(json, transform, obj)
+        % Robust extraction of waypoints and obstacle corners from DB record (json struct).
+        % Tries multiple field-name variants so this works whether keys are
+        % 'lr_z', 'lrz', 'l_rz', 'l_r_z', 'z1', etc.
+        %
+        % json - struct (from table2struct) or containers.Map-like result
+        % transform - struct with ax/ay/az offsets (config.transform)
+
+            % Helper: try list of candidate field names, return first numeric value or default
+            function val = getNumField(js, candidates, default)
+                val = default;
+                for i = 1:length(candidates)
+                    k = candidates{i};
+                    if isstruct(js) && isfield(js, k)
+                        v = js.(k);
+                    else
+                        % If json is a table row or map-like, try dynamic access
+                        try
+                            v = js.(k);
+                        catch
+                            v = [];
+                        end
+                    end
+                    if isempty(v), continue; end
+                    % Unwrap single-cell
+                    if iscell(v) && numel(v)==1
+                        v = v{1};
+                    end
+                    % Convert to numeric if possible
+                    if isnumeric(v)
+                        val = double(v); return;
+                    elseif isstring(v) || ischar(v)
+                        n = str2double(string(v));
+                        if ~isnan(n), val = n; return; end
+                    end
+                    % If it's an array with one element, try that
+                    if isvector(v) && numel(v)==1 && isnumeric(v)
+                        val = double(v); return;
+                    end
+                end
+
+                % Common name variants for key groups
+    % EE end-effector and origin coordinates (x,y,z)
+    x_EE = getNumField(json, {'x_EE','xEE','x_ee','z_EE','xEE','x_Ee','x_end','x_e'}, NaN);
+    y_EE = getNumField(json, {'y_EE','yEE','y_ee','y_end','y_e'}, NaN);
+    z_EE = getNumField(json, {'z_EE','zEE','z_ee','z_end','z_e'}, NaN);
+
+    x_origin = getNumField(json, {'x_origin','xOrigin','x_origin','x_o','x0','x_origin'}, NaN);
+    y_origin = getNumField(json, {'y_origin','yOrigin','y_origin','y_o','y0'}, NaN);
+    z_origin = getNumField(json, {'z_origin','zOrigin','z_origin','z_o','z0'}, NaN);
+        end
+            
+
+        end
+    
+
+    end
+
+end
