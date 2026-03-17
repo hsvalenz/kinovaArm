@@ -1,0 +1,30 @@
+services:
+  ros2_humble:
+    # image: osrf/ros:humble-desktop
+    build: 
+      context: . # location of the dockerfile you wish to build from
+      dockerfile: Dockerfile # name of the dockerfile
+    container_name: humble-gui-container
+    environment:
+      DISPLAY: $DISPLAY
+      QT_X11_NO_MITSHM: 1
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ./ros2_ws:/main_ws
+    
+    command: /bin/bash
+    network_mode: host
+    privileged: true
+    tty: true
+    stdin_open: true
+
+      
